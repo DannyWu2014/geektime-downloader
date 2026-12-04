@@ -3,7 +3,7 @@
 geektime-downloader 支持下载以下极客时间网站资源。
 
 **极客时间**
-- [x] 专栏(PDF/Markdown/音频)
+- [x] 专栏(PDF/Markdown/音频/EPUB)
 - [x] 视频课
 - [x] 每日一课
 - [x] 大厂案例
@@ -74,7 +74,7 @@ Flags:
   -h, --help                    help for geektime-downloader
       --interval int            下载资源的间隔时间, 单位为秒, 默认1秒 (default 1)
       --log-level string        日志记录级别(debug, info, warn, error, none) (default "info")
-      --output int              专栏的输出内容(1pdf,2markdown,4audio)可自由组合 (default 1)
+      --output int              专栏的输出内容(1pdf,2markdown,4audio,8epub)可自由组合 (default 1)
       --print-pdf-timeout int   Chrome生成PDF的超时时间, 单位为秒, 默认60秒 (default 60)
       --print-pdf-wait int      Chrome生成PDF前的等待页面加载时间, 单位为秒, 默认5秒 (default 5)
   -q, --quality string          下载视频清晰度(ld标清,sd高清,hd超清) (default "sd")
@@ -151,9 +151,9 @@ https://b.geekbang.org/mall/product/100618109
 ### 为什么我下载PDF一直提示超时?
 首先下载课程请保证VPN已关闭。在此前提下如果下载持续出现超时，有可能是因为课程章节图片等内容较多，生成速度慢，比如课程《AI 绘画核心技术与实战》中的部分章节，可以尝试加大--print-pdf-timeout参数，并耐心等待。
 
-### 如何下载专栏的 Markdown 格式和文章音频?
+### 如何下载专栏的 Markdown、音频和 EPUB 格式?
 
-默认情况下载专栏的输出内容只有 PDF，可以通过 --output 参数按需选择是否需要下载 Markdown 格式和文章音频。比如 --output 3 就是下载 PDF 和 Markdown；--output 6 就是下载 Markdown 和音频；--output 7 就是下载所有。
+默认情况下载专栏的输出内容只有 PDF，可以通过 `--output` 参数按需选择输出格式（1=PDF, 2=Markdown, 4=音频, 8=EPUB，按位自由组合）。比如 `--output 3` 是下载 PDF 和 Markdown；`--output 8` 是导出整本 EPUB 电子书（支持微信读书 3 级目录与标题层次规范化，详见 `docs/epub-spec.md`）；`--output 10` 是同时下载 Markdown 和 EPUB；`--output 15` 是下载所有格式。
 
 Markdown 格式虽然显示效果上不及 PDF，但优势为可以显示完整的代码块（PDF 代码块在水平方向太长时会有缺失）并保留了原文中的超链接。
 

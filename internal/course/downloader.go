@@ -16,6 +16,7 @@ import (
 
 	"github.com/nicoxiang/geektime-downloader/internal/audio"
 	"github.com/nicoxiang/geektime-downloader/internal/config"
+	"github.com/nicoxiang/geektime-downloader/internal/epub"
 	"github.com/nicoxiang/geektime-downloader/internal/geektime"
 	"github.com/nicoxiang/geektime-downloader/internal/markdown"
 	"github.com/nicoxiang/geektime-downloader/internal/note"
@@ -31,6 +32,7 @@ const (
 	outputPDF   = 1 << 0 // 1
 	outputMD    = 1 << 1 // 2
 	outputAudio = 1 << 2 // 4
+	outputEPUB  = 1 << 3 // 8
 )
 
 type CourseDownloader struct {
@@ -66,20 +68,48 @@ func (d *CourseDownloader) DownloadAll(course geektime.Course, productType ui.Pr
 	}
 
 	if geektime.IsTextCourse(course) {
+		needEPUB := d.cfg.ColumnOutputType&outputEPUB != 0
+		epubPath := filepath.Join(columnDir, filenamify.Filenamify(course.Title)+epub.EPUBExtension)
+		if d.cfg.ColumnOutputType == outputEPUB && files.CheckFileExists(epubPath) {
+			fmt.Printf("专栏 《%s》 的 EPUB 已存在，跳过下载: %s\n", course.Title, epubPath)
+			return nil
+		}
+
 		fmt.Printf("正在下载专栏 《%s》 中的所有文章\n", course.Title)
 		total := len(course.Articles)
 		var downloaded int
+		var epubArticles []epub.ArticleInput
+		if needEPUB {
+			epubArticles = make([]epub.ArticleInput, 0, total)
+		}
 
 		for _, article := range course.Articles {
-			skip := d.skipDownloadTextArticle(article, columnDir, false)
-			if !skip {
+			skipOther := d.skipDownloadTextArticle(article, columnDir, false, false)
+			if !skipOther || needEPUB {
 				logger.Infof("Begin download article, articleID: %d, articleTitle: %s", article.AID, article.Title)
-				if err := d.downloadTextArticle(article, columnDir, false); err != nil {
+				articleContent, err := d.downloadTextArticle(course, article, columnDir, false, false, skipOther)
+				if err != nil {
 					return err
+				}
+				if needEPUB {
+					epubArticles = append(epubArticles, epub.ArticleInput{
+						ID:        article.AID,
+						ChapterID: article.ChapterID,
+						Title:     article.Title,
+						HTML:      articleContent,
+					})
 				}
 				d.waitRandomTime()
 			}
 			increaseDownloadedTextArticleCount(total, &downloaded)
+		}
+
+		if needEPUB {
+			fmt.Printf("\n正在打包专栏 《%s》 为 EPUB 电子书...\n", course.Title)
+			if err := buildCourseEPUB(d.ctx, course, epubArticles, epubPath); err != nil {
+				return err
+			}
+			fmt.Printf("专栏 《%s》 EPUB 导出完成: %s\n", course.Title, epubPath)
 		}
 	} else {
 		for _, article := range course.Articles {
@@ -119,11 +149,12 @@ func (d *CourseDownloader) DownloadArticle(course geektime.Course, productType u
 		d.downloadingSpinner.Prefix = fmt.Sprintf("[ 正在下载 《%s》... ]", article.Title)
 		d.downloadingSpinner.Start()
 		defer d.downloadingSpinner.Stop()
-		skip := d.skipDownloadTextArticle(article, columnDir, overwrite)
+		skip := d.skipDownloadTextArticle(article, columnDir, overwrite, true)
 		if skip {
 			return nil
 		}
-		return d.downloadTextArticle(article, columnDir, overwrite)
+		_, err := d.downloadTextArticle(course, article, columnDir, overwrite, true, false)
+		return err
 	} else {
 		skip := d.skipDownloadVideoArticle(article, columnDir, overwrite)
 		if skip {
@@ -190,7 +221,7 @@ func increaseDownloadedTextArticleCount(total int, downloaded *int) {
 	fmt.Printf("\r已完成下载%d/%d", current, total)
 }
 
-func (d *CourseDownloader) skipDownloadTextArticle(article geektime.Article, columnDir string, overwrite bool) bool {
+func (d *CourseDownloader) skipDownloadTextArticle(article geektime.Article, columnDir string, overwrite bool, checkSingleEPUB bool) bool {
 	if overwrite {
 		return false
 	}
@@ -198,6 +229,7 @@ func (d *CourseDownloader) skipDownloadTextArticle(article geektime.Article, col
 	needDownloadPDF := d.cfg.ColumnOutputType&outputPDF != 0
 	needDownloadMD := d.cfg.ColumnOutputType&outputMD != 0
 	needDownloadAudio := d.cfg.ColumnOutputType&outputAudio != 0
+	needDownloadEPUB := checkSingleEPUB && (d.cfg.ColumnOutputType&outputEPUB != 0)
 
 	if needDownloadPDF {
 		pdfFileName := filepath.Join(columnDir, filenamify.Filenamify(article.Title)+pdf.PDFExtension)
@@ -217,28 +249,42 @@ func (d *CourseDownloader) skipDownloadTextArticle(article geektime.Article, col
 			return false
 		}
 	}
+	if needDownloadEPUB {
+		epubFileName := filepath.Join(columnDir, filenamify.Filenamify(article.Title)+epub.EPUBExtension)
+		if !files.CheckFileExists(epubFileName) {
+			return false
+		}
+	}
 
 	return true
 }
 
-// downloadTextArticle downloads the content of a Geektime text article in various formats (PDF, Markdown, Audio, and Video).
-// The function supports overwriting existing files if specified.
-func (d *CourseDownloader) downloadTextArticle(article geektime.Article, columnDir string, overwrite bool) error {
-	needDownloadPDF := d.cfg.ColumnOutputType&outputPDF != 0
-	needDownloadMD := d.cfg.ColumnOutputType&outputMD != 0
-	needDownloadAudio := d.cfg.ColumnOutputType&outputAudio != 0
+// downloadTextArticle downloads the content of a Geektime text article in various formats (PDF, Markdown, Audio, EPUB, and Video).
+// It returns the raw article HTML content so callers (such as DownloadAll) can assemble a full-course EPUB without duplicate API requests.
+func (d *CourseDownloader) downloadTextArticle(
+	course geektime.Course,
+	article geektime.Article,
+	columnDir string,
+	overwrite bool,
+	singleArticleEPUB bool,
+	skipNonEPUB bool,
+) (string, error) {
+	needDownloadPDF := !skipNonEPUB && (d.cfg.ColumnOutputType&outputPDF != 0)
+	needDownloadMD := !skipNonEPUB && (d.cfg.ColumnOutputType&outputMD != 0)
+	needDownloadAudio := !skipNonEPUB && (d.cfg.ColumnOutputType&outputAudio != 0)
+	needSingleEPUB := singleArticleEPUB && (d.cfg.ColumnOutputType&outputEPUB != 0)
 
 	articleInfo, err := d.geektimeClient.V1ArticleInfo(article.AID)
 	if err != nil {
-		return err
+		return "", err
 	}
 
-	if !d.cfg.SkipEmbedVideo {
+	if !skipNonEPUB && !d.cfg.SkipEmbedVideo {
 		// video exist in article content
 		hasVideo, videoURL := getVideoURLFromArticleContent(articleInfo.Data.ArticleContent)
 		if hasVideo && videoURL != "" {
 			if err := video.DownloadMP4(d.ctx, article.Title, columnDir, []string{videoURL}, overwrite); err != nil {
-				return err
+				return "", err
 			}
 		}
 
@@ -249,7 +295,7 @@ func (d *CourseDownloader) downloadTextArticle(article geektime.Article, columnD
 				videoURLs[i] = v.VideoURL
 			}
 			if err := video.DownloadMP4(d.ctx, article.Title, columnDir, videoURLs, overwrite); err != nil {
-				return err
+				return "", err
 			}
 		}
 	}
@@ -261,7 +307,7 @@ func (d *CourseDownloader) downloadTextArticle(article geektime.Article, columnD
 			d.geektimeClient.Cookies,
 			d.cfg,
 		); err != nil {
-			return err
+			return "", err
 		}
 	}
 
@@ -272,16 +318,61 @@ func (d *CourseDownloader) downloadTextArticle(article geektime.Article, columnD
 			columnDir,
 			article.AID,
 		); err != nil {
-			return err
+			return "", err
 		}
 	}
 
 	if needDownloadAudio {
 		if err := audio.DownloadAudio(d.ctx, articleInfo.Data.AudioDownloadURL, columnDir, article.Title); err != nil {
-			return err
+			return "", err
 		}
 	}
-	return nil
+
+	if needSingleEPUB {
+		epubFileName := filepath.Join(columnDir, filenamify.Filenamify(article.Title)+epub.EPUBExtension)
+		meta := epub.BookMeta{
+			Identifier: fmt.Sprintf("urn:geektime:article:%d", article.AID),
+			Title:      article.Title,
+			Subtitle:   course.Title,
+			Author:     course.AuthorName,
+			CoverURL:   course.CoverURL,
+		}
+		articles := []epub.ArticleInput{
+			{
+				ID:    article.AID,
+				Title: article.Title,
+				HTML:  articleInfo.Data.ArticleContent,
+			},
+		}
+		if err := epub.NewBuilder().Build(d.ctx, meta, nil, articles, epubFileName); err != nil {
+			return "", err
+		}
+	}
+
+	return articleInfo.Data.ArticleContent, nil
+}
+
+func buildCourseEPUB(ctx context.Context, course geektime.Course, articles []epub.ArticleInput, outputPath string) error {
+	description := course.Subtitle
+	if description == "" {
+		description = course.AuthorIntro
+	}
+	meta := epub.BookMeta{
+		Identifier:  fmt.Sprintf("urn:geektime:course:%d", course.ID),
+		Title:       course.Title,
+		Subtitle:    course.Subtitle,
+		Author:      course.AuthorName,
+		Description: description,
+		CoverURL:    course.CoverURL,
+	}
+	chapters := make([]epub.Chapter, 0, len(course.Chapters))
+	for _, ch := range course.Chapters {
+		chapters = append(chapters, epub.Chapter{
+			ID:    ch.ID,
+			Title: ch.Title,
+		})
+	}
+	return epub.NewBuilder().Build(ctx, meta, chapters, articles, outputPath)
 }
 
 func (d *CourseDownloader) skipDownloadVideoArticle(article geektime.Article, columnDir string, overwrite bool) bool {

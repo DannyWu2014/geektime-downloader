@@ -5,6 +5,7 @@ import (
 
 	"github.com/go-resty/resty/v2"
 	"github.com/nicoxiang/geektime-downloader/internal/geektime/response"
+	"github.com/nicoxiang/geektime-downloader/internal/pkg/logger"
 )
 
 const (
@@ -13,6 +14,8 @@ const (
 
 	// V1ColumnArticlesPath get all articles summary info in one column
 	V1ColumnArticlesPath = "/serv/v1/column/articles"
+	// V1ChaptersPath get all chapter groups in one column
+	V1ChaptersPath = "/serv/v1/chapters"
 	// V1ArticlePath used in normal column
 	V1ArticlePath = "/serv/v1/article"
 	// V3ColumnInfoPath used in get normal column/video info
@@ -35,19 +38,32 @@ const (
 	GCESS = "GCESS"
 )
 
+// Chapter represents a chapter group in a column.
+type Chapter struct {
+	ID    string
+	Title string
+}
+
 // Course ...
 type Course struct {
-	Access   bool
-	ID       int
-	Title    string
-	Type     string
-	IsVideo  bool
-	Articles []Article
+	Access      bool
+	ID          int
+	Title       string
+	Subtitle    string
+	AuthorName  string
+	AuthorIntro string
+	CoverURL    string
+	Type        string
+	IsVideo     bool
+	ShowChapter bool
+	Chapters    []Chapter
+	Articles    []Article
 }
 
 // Article ...
 type Article struct {
 	AID          int
+	ChapterID    string
 	SectionTitle string
 	Title        string
 }
@@ -67,6 +83,15 @@ func (c *Client) CourseInfo(productID int) (Course, error) {
 		return p, err
 	}
 	p.Articles = articles
+
+	if p.ShowChapter {
+		chapters, chErr := c.columnChapters(productID)
+		if chErr != nil {
+			logger.Warnf("Failed to fetch column chapters for productID %d: %v", productID, chErr)
+		} else {
+			p.Chapters = chapters
+		}
+	}
 
 	return p, nil
 }
@@ -191,13 +216,54 @@ func (c *Client) columnInfo(productID int) (Course, error) {
 		return Course{}, err
 	}
 
+	coverURL := res.Data.Cover.Rectangle
+	if coverURL == "" {
+		coverURL = res.Data.Cover.Square
+	}
+
 	return Course{
-		Access:  res.Data.Extra.Sub.AccessMask > 0,
-		ID:      res.Data.ID,
-		Type:    res.Data.Type,
-		Title:   res.Data.Title,
-		IsVideo: res.Data.IsVideo,
+		Access:      res.Data.Extra.Sub.AccessMask > 0,
+		ID:          res.Data.ID,
+		Type:        res.Data.Type,
+		Title:       res.Data.Title,
+		Subtitle:    res.Data.Subtitle,
+		AuthorName:  res.Data.Author.Name,
+		AuthorIntro: res.Data.Author.Intro,
+		CoverURL:    coverURL,
+		IsVideo:     res.Data.IsVideo,
+		ShowChapter: res.Data.ShowChapter,
 	}, nil
+}
+
+// columnChapters calls geektime API to get chapter list of a column.
+func (c *Client) columnChapters(cid int) ([]Chapter, error) {
+	res := &response.V1ChaptersResponse{}
+	r := c.newRequest(
+		resty.MethodPost,
+		c.apiBaseURL(),
+		V1ChaptersPath,
+		nil,
+		map[string]interface{}{
+			"cid": strconv.Itoa(cid),
+		},
+		res,
+	)
+	if _, err := c.do(r); err != nil {
+		return nil, err
+	}
+
+	chapters := make([]Chapter, 0, len(res.Data))
+	for _, v := range res.Data {
+		id := string(v.ID)
+		if id == "" || v.Title == "" {
+			continue
+		}
+		chapters = append(chapters, Chapter{
+			ID:    id,
+			Title: v.Title,
+		})
+	}
+	return chapters, nil
 }
 
 // columnArticles call geektime api to get article list
@@ -224,8 +290,9 @@ func (c *Client) columnArticles(cid int) ([]Article, error) {
 	var articles []Article
 	for _, v := range res.Data.List {
 		articles = append(articles, Article{
-			AID:   v.ID,
-			Title: v.ArticleTitle,
+			AID:       v.ID,
+			ChapterID: string(v.ChapterID),
+			Title:     v.ArticleTitle,
 		})
 	}
 	return articles, nil

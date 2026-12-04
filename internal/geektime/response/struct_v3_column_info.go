@@ -22,28 +22,28 @@ type V3ColumnInfoResponse struct {
 		// IsPreorder       bool   `json:"is_preorder"`
 		// Bgcolor          string `json:"bgcolor"`
 		// IsIncludePreview bool   `json:"is_include_preview"`
-		// ShowChapter      bool   `json:"show_chapter"`
+		ShowChapter      bool   `json:"show_chapter"`
 		// Utime            int    `json:"utime"`
 		// IsDailylesson    bool   `json:"is_dailylesson"`
 		// IsOpencourse     bool   `json:"is_opencourse"`
 		Title            string `json:"title"`
-		// Subtitle         string `json:"subtitle"`
+		Subtitle         string `json:"subtitle"`
 		// Ctime            int    `json:"ctime"`
 		// Unit             string `json:"unit"`
-		// Cover            struct {
-		// 	Square      string `json:"square"`
-		// 	Rectangle   string `json:"rectangle"`
-		// 	Horizontal  string `json:"horizontal"`
-		// 	Transparent string `json:"transparent"`
-		// 	Color       string `json:"color"`
-		// } `json:"cover"`
-		// Author struct {
-		// 	Name      string `json:"name"`
-		// 	Intro     string `json:"intro"`
-		// 	Avatar    string `json:"avatar"`
-		// 	BriefHTML string `json:"brief_html"`
-		// 	Brief     string `json:"brief"`
-		// } `json:"author"`
+		Cover            struct {
+			Square      string `json:"square"`
+			Rectangle   string `json:"rectangle"`
+			// Horizontal  string `json:"horizontal"`
+			// Transparent string `json:"transparent"`
+			// Color       string `json:"color"`
+		} `json:"cover"`
+		Author struct {
+			Name      string `json:"name"`
+			Intro     string `json:"intro"`
+			// Avatar    string `json:"avatar"`
+			// BriefHTML string `json:"brief_html"`
+			// Brief     string `json:"brief"`
+		} `json:"author"`
 		// Price struct {
 		// 	Market       int `json:"market"`
 		// 	Sale         int `json:"sale"`

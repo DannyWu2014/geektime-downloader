@@ -87,8 +87,8 @@ func validateLogLevel(cfg *AppConfig) error {
 }
 
 func validateColumnOutputType(cfg *AppConfig) error {
-	if cfg.ColumnOutputType <= 0 || cfg.ColumnOutputType >= 8 {
-		return fmt.Errorf("argument 'output' is not valid, must be between 1 and 7")
+	if cfg.ColumnOutputType <= 0 || cfg.ColumnOutputType >= 16 {
+		return fmt.Errorf("argument 'output' is not valid, must be between 1 and 15")
 	}
 
 	return nil
