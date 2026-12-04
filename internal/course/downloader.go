@@ -70,8 +70,8 @@ func (d *CourseDownloader) DownloadAll(course geektime.Course, productType ui.Pr
 	if geektime.IsTextCourse(course) {
 		needEPUB := d.cfg.ColumnOutputType&outputEPUB != 0
 		epubPath := filepath.Join(columnDir, filenamify.Filenamify(course.Title)+epub.EPUBExtension)
-		if d.cfg.ColumnOutputType == outputEPUB && files.CheckFileExists(epubPath) {
-			fmt.Printf("专栏 《%s》 的 EPUB 已存在，跳过下载: %s\n", course.Title, epubPath)
+		if d.allTextCourseOutputsExist(course, columnDir, epubPath, needEPUB) {
+			fmt.Printf("专栏 《%s》 所有目标格式已存在，跳过下载\n", course.Title)
 			return nil
 		}
 
@@ -219,6 +219,18 @@ func increaseDownloadedTextArticleCount(total int, downloaded *int) {
 		current = total
 	}
 	fmt.Printf("\r已完成下载%d/%d", current, total)
+}
+
+func (d *CourseDownloader) allTextCourseOutputsExist(course geektime.Course, columnDir, epubPath string, needEPUB bool) bool {
+	if needEPUB && !files.CheckFileExists(epubPath) {
+		return false
+	}
+	for _, article := range course.Articles {
+		if !d.skipDownloadTextArticle(article, columnDir, false, false) {
+			return false
+		}
+	}
+	return true
 }
 
 func (d *CourseDownloader) skipDownloadTextArticle(article geektime.Article, columnDir string, overwrite bool, checkSingleEPUB bool) bool {

@@ -22,6 +22,8 @@ type AppConfig struct {
 	PrintPDFWaitSeconds    int
 	PrintPDFTimeoutSeconds int
 	Interval               int
+	CourseInterval         int
+	BatchFile              string
 	IsEnterprise           bool
 	SkipEmbedVideo         bool
 	LogLevel               string

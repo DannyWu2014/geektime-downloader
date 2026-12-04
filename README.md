@@ -66,7 +66,9 @@ Usage:
   geektime-downloader [flags]
 
 Flags:
+      --batch string            批量下载课程列表文件路径(每行一个课程ID、极客时间URL或type:id, 支持#注释)
       --comments int            是否下载评论(0不下载,1下载首页评论,2下载所有评论) (default 1)
+      --course-interval int     批量下载时每门课程之间的冷却间隔, 单位为秒, 默认5秒 (default 5)
       --enterprise              是否下载企业版极客时间资源
   -f, --folder string           专栏和视频课的下载目标位置 (default "C:\\Users\\nico\\geektime-downloader")
       --gcess string            极客时间 cookie 值 gcess
@@ -158,6 +160,37 @@ https://b.geekbang.org/mall/product/100618109
 Markdown 格式虽然显示效果上不及 PDF，但优势为可以显示完整的代码块（PDF 代码块在水平方向太长时会有缺失）并保留了原文中的超链接。
 
 现在部分新课程的专栏文章中会包含视频，如课程《Kubernetes 入门实战课》等，目前程序会自动下载文章所包含的视频，视频目录在文章所在目录的子目录 videos 下，此类文章PDF的下载会耗费更多时间，请耐心等待。
+
+### 如何批量自动化下载课程列表?
+
+准备一个纯文本文件（例如 `courses.txt`），每行填写一个课程 ID、极客时间 URL 或 `type:id`（支持 `#` 注释和空行）：
+
+```text
+# 普通课程 ID（自动区分文本专栏与视频课）
+100056701
+100020801
+
+# 直接粘贴极客时间链接（自动识别课程类型）
+https://time.geekbang.org/column/intro/100056701
+https://u.geekbang.org/lesson/419?article=535616
+https://time.geekbang.org/dailylesson/detail/100122405
+https://time.geekbang.org/qconplus/detail/100110494
+
+# 显式前缀
+university:419
+daily:100122405
+qcon:100110494
+```
+
+然后通过 `--batch` 启动非交互批量下载：
+
+```bash
+# 文本课导出全部格式(PDF+MD+音频+EPUB)，视频课按高清下载视频
+geektime-downloader --gcid "$GEEKTIME_GCID" --gcess "$GEEKTIME_GCESS" \
+  --batch courses.txt --output 15 --quality hd --interval 2 --course-interval 5
+```
+
+批量下载会按顺序串行执行；遇到单课未购买/失败会跳过并继续下一门，遇到 **451 限流或 Cookie 失效会立刻中止**并输出未执行列表，方便后续直接续跑。
 
 ### 退出程序和继续下载
 

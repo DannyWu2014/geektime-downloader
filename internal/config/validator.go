@@ -99,6 +99,10 @@ func validateTiming(cfg *AppConfig) error {
 		return fmt.Errorf("argument 'interval' must be between 0 and 10")
 	}
 
+	if cfg.CourseInterval < 0 || cfg.CourseInterval > 300 {
+		return fmt.Errorf("argument 'course-interval' must be between 0 and 300")
+	}
+
 	if cfg.PrintPDFWaitSeconds < 0 || cfg.PrintPDFWaitSeconds > 60 {
 		return fmt.Errorf("argument 'print-pdf-wait' must be between 0 and 60")
 	}

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/nicoxiang/geektime-downloader/internal/batch"
 	"github.com/nicoxiang/geektime-downloader/internal/config"
 	"github.com/nicoxiang/geektime-downloader/internal/fsm"
 	"github.com/nicoxiang/geektime-downloader/internal/geektime"
@@ -33,6 +35,8 @@ func init() {
 	rootCmd.Flags().IntVar(&cfg.PrintPDFWaitSeconds, "print-pdf-wait", 5, "Chrome生成PDF前的等待页面加载时间, 单位为秒, 默认5秒")
 	rootCmd.Flags().IntVar(&cfg.PrintPDFTimeoutSeconds, "print-pdf-timeout", 60, "Chrome生成PDF的超时时间, 单位为秒, 默认60秒")
 	rootCmd.Flags().IntVar(&cfg.Interval, "interval", 1, "下载资源的间隔时间, 单位为秒, 默认1秒")
+	rootCmd.Flags().IntVar(&cfg.CourseInterval, "course-interval", 5, "批量下载时每门课程之间的冷却间隔, 单位为秒, 默认5秒")
+	rootCmd.Flags().StringVar(&cfg.BatchFile, "batch", "", "批量下载课程列表文件路径(每行一个课程ID、极客时间URL或type:id, 支持#注释)")
 	rootCmd.Flags().BoolVar(&cfg.IsEnterprise, "enterprise", false, "是否下载企业版极客时间资源")
 	rootCmd.Flags().BoolVar(&cfg.SkipEmbedVideo, "skip-embed-video", false, "是否跳过下载图文课程中的视频")
 	rootCmd.Flags().StringVar(&cfg.LogLevel, "log-level", "info", "日志记录级别(debug, info, warn, error, none)")
@@ -57,6 +61,19 @@ var rootCmd = &cobra.Command{
 			maxJitter = geektime.DefaultMaxRequestJitter
 		}
 		geektimeClient.SetRequestInterval(time.Duration(cfg.Interval)*time.Second, maxJitter)
+
+		if cfg.BatchFile != "" {
+			items, err := batch.ParseFile(cfg.BatchFile, cfg.IsEnterprise)
+			if err != nil {
+				return err
+			}
+			runner := batch.NewRunner(cmd.Context(), &cfg, geektimeClient)
+			_, err = runner.Run(cmd.Context(), items)
+			if errors.Is(err, context.Canceled) {
+				return nil
+			}
+			return err
+		}
 
 		runner := fsm.NewFSMRunner(cmd.Context(), &cfg, geektimeClient)
 		return runner.Run()
