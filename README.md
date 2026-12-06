@@ -157,7 +157,24 @@ https://b.geekbang.org/mall/product/100618109
 
 ### 如何下载专栏的 Markdown、音频和 EPUB 格式?
 
-默认情况下载专栏的输出内容只有 PDF，可以通过 `--output` 参数按需选择输出格式（1=PDF, 2=Markdown, 4=音频, 8=EPUB，按位自由组合）。比如 `--output 3` 是下载 PDF 和 Markdown；`--output 8` 是导出整本 EPUB 电子书（支持微信读书 3 级目录与标题层次规范化，详见 `docs/epub-spec.md`）；`--output 10` 是同时下载 Markdown 和 EPUB；`--output 15` 是下载所有格式。
+默认情况下载专栏的输出内容只有 PDF，可以通过 `--output` 参数按位自由组合输出格式（`1=PDF`、`2=Markdown`、`4=音频`、`8=EPUB`，有效范围 `1~15`）：
+
+| `--output` 值 | 导出内容 |
+| :--- | :--- |
+| `1` | 仅 PDF（默认） |
+| `2` | 仅 Markdown |
+| `3` | PDF + Markdown |
+| `8` | 仅 EPUB（整本电子书，支持微信读书 3 级目录与标题层次规范化，详见 [docs/epub-spec.md](docs/epub-spec.md)） |
+| `10` | Markdown + EPUB |
+| `15` | 全部格式（PDF + Markdown + 音频 + EPUB） |
+
+```bash
+# 示例：仅导出 EPUB 电子书
+geektime-downloader --gcid "$GEEKTIME_GCID" --gcess "$GEEKTIME_GCESS" --output 8
+
+# 示例：同时导出 Markdown + EPUB
+geektime-downloader --gcid "$GEEKTIME_GCID" --gcess "$GEEKTIME_GCESS" --output 10
+```
 
 Markdown 格式虽然显示效果上不及 PDF，但优势为可以显示完整的代码块（PDF 代码块在水平方向太长时会有缺失）并保留了原文中的超链接。
 
@@ -165,7 +182,9 @@ Markdown 格式虽然显示效果上不及 PDF，但优势为可以显示完整�
 
 ### 如何批量自动化下载课程列表?
 
-准备一个纯文本文件（例如 `courses.txt`），每行填写一个课程 ID、极客时间 URL 或 `type:id`（支持 `#` 注释和空行）：
+#### 1. 准备课程列表文件
+
+创建一个纯文本文件（例如 `courses.txt`），每行填写一个课程 ID、极客时间 URL 或 `type:id`（支持空行、整行/行内 `#` 注释，自动去重）：
 
 ```text
 # 普通课程 ID（自动区分文本专栏与视频课）
@@ -174,31 +193,50 @@ Markdown 格式虽然显示效果上不及 PDF，但优势为可以显示完整�
 
 # 直接粘贴极客时间链接（自动识别课程类型）
 https://time.geekbang.org/column/intro/100056701
+https://time.geekbang.org/course/intro/100551201
 https://u.geekbang.org/lesson/419?article=535616
 https://time.geekbang.org/dailylesson/detail/100122405
 https://time.geekbang.org/qconplus/detail/100110494
 
-# 显式前缀
+# 显式前缀（column / daily / qcon / university / enterprise）
 university:419
 daily:100122405
 qcon:100110494
 ```
 
-然后通过 `--batch` 启动非交互批量下载：
+#### 2. 启动批量下载与中断续跑
 
 ```bash
-# 文本课导出全部格式(PDF+MD+音频+EPUB)，视频课按高清下载视频
+# 首次运行 / 中断后原命令直接续跑（文本课导出全部格式，视频课下载高清视频）
 geektime-downloader --gcid "$GEEKTIME_GCID" --gcess "$GEEKTIME_GCESS" \
   --batch courses.txt --output 15 --quality hd --interval 2 --course-interval 5
+
+# 仅重试进度库中失败或未完成的课程
+geektime-downloader --gcid "$GEEKTIME_GCID" --gcess "$GEEKTIME_GCESS" \
+  --batch courses.txt --output 15 --quality hd --retry-failed
+
+# 自定义 SQLite 进度数据库路径（默认位于下载目录下的 batch-progress.db）
+geektime-downloader --gcid "$GEEKTIME_GCID" --gcess "$GEEKTIME_GCESS" \
+  --batch courses.txt --output 15 --progress-db ./my-progress.db
 ```
 
-批量下载会按顺序串行执行，并自动在下载目录生成 SQLite 进度库（`batch-progress.db`）和实时事件日志（`batch-progress.log`）：
+#### 3. 进度追踪、容错与排查
+
+批量下载按顺序串行执行，并自动在下载目录生成 SQLite 进度库（`batch-progress.db`）和实时事件日志（`batch-progress.log`）：
 
 - **单资源容错**：某篇文章的单个资源（如 PDF 超时）失败会记录到进度库并继续其余格式与文章，不会卡死整批任务。
 - **致命错误立即熔断**：遇到 **451 限流或 Cookie 失效会立刻中止**并输出未执行列表与失败资源明细。
 - **断点快速续跑**：重新执行原命令（或追加 `--retry-failed`）即可自动跳过已完成课程（0 API 请求）和已下载资源；EPUB 打包前会临时缓存文章 HTML 到 `.epub-cache/`，中断续跑时无需重复拉取已缓存文章，打包完成后自动清理缓存。
-- **SQL 排查失败项示例**：
+- **实时查看日志与 SQL 排查**：
   ```bash
+  # 实时跟踪下载事件
+  tail -f ~/geektime-downloader/batch-progress.log
+
+  # 查看各门课程总体进度
+  sqlite3 ~/geektime-downloader/batch-progress.db \
+    "SELECT course_key, title, status, error, updated_at FROM course_progress ORDER BY updated_at DESC;"
+
+  # 查看具体失败的资源明细
   sqlite3 ~/geektime-downloader/batch-progress.db \
     "SELECT course_key, article_id, resource, article_title, error FROM resource_progress WHERE status='failed';"
   ```
