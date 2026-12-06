@@ -37,6 +37,8 @@ func init() {
 	rootCmd.Flags().IntVar(&cfg.Interval, "interval", 1, "下载资源的间隔时间, 单位为秒, 默认1秒")
 	rootCmd.Flags().IntVar(&cfg.CourseInterval, "course-interval", 5, "批量下载时每门课程之间的冷却间隔, 单位为秒, 默认5秒")
 	rootCmd.Flags().StringVar(&cfg.BatchFile, "batch", "", "批量下载课程列表文件路径(每行一个课程ID、极客时间URL或type:id, 支持#注释)")
+	rootCmd.Flags().StringVar(&cfg.ProgressDB, "progress-db", "", "批量下载进度 SQLite 数据库路径(默认位于下载目录下的 batch-progress.db)")
+	rootCmd.Flags().BoolVar(&cfg.RetryFailed, "retry-failed", false, "批量下载时仅重试进度库中未完成或失败的课程")
 	rootCmd.Flags().BoolVar(&cfg.IsEnterprise, "enterprise", false, "是否下载企业版极客时间资源")
 	rootCmd.Flags().BoolVar(&cfg.SkipEmbedVideo, "skip-embed-video", false, "是否跳过下载图文课程中的视频")
 	rootCmd.Flags().StringVar(&cfg.LogLevel, "log-level", "info", "日志记录级别(debug, info, warn, error, none)")
@@ -67,7 +69,19 @@ var rootCmd = &cobra.Command{
 			if err != nil {
 				return err
 			}
-			runner := batch.NewRunner(cmd.Context(), &cfg, geektimeClient)
+			progressDBPath := cfg.ProgressDB
+			if progressDBPath == "" {
+				progressDBPath = filepath.Join(cfg.DownloadFolder, batch.DefaultProgressDBName)
+			}
+			store, err := batch.OpenProgressStore(progressDBPath)
+			if err != nil {
+				return err
+			}
+			defer func() {
+				_ = store.Close()
+			}()
+
+			runner := batch.NewRunner(cmd.Context(), &cfg, geektimeClient, store)
 			_, err = runner.Run(cmd.Context(), items)
 			if errors.Is(err, context.Canceled) {
 				return nil

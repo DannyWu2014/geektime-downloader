@@ -2,12 +2,14 @@ package course
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"math/rand"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -33,15 +35,57 @@ const (
 	outputMD    = 1 << 1 // 2
 	outputAudio = 1 << 2 // 4
 	outputEPUB  = 1 << 3 // 8
+
+	epubCacheFolderName = ".epub-cache"
 )
 
+// ProgressObserver receives per-resource download outcome notifications.
+type ProgressObserver interface {
+	OnResource(articleID int, articleTitle, resource, status, errMsg string)
+}
+
+// PartialFailureError indicates that a course finished processing all items
+// but one or more non-fatal resource downloads failed.
+type PartialFailureError struct {
+	FailedCount int
+}
+
+func (e *PartialFailureError) Error() string {
+	return fmt.Sprintf("存在 %d 项资源下载失败，可查看进度库/日志并重试", e.FailedCount)
+}
+
 type CourseDownloader struct {
-	ctx                context.Context
-	cfg                *config.AppConfig
-	geektimeClient     *geektime.Client
-	concurrency        int
-	waitRand           *rand.Rand
-	downloadingSpinner *spinner.Spinner
+	ctx                     context.Context
+	cfg                     *config.AppConfig
+	geektimeClient          *geektime.Client
+	concurrency             int
+	waitRand                *rand.Rand
+	downloadingSpinner      *spinner.Spinner
+	observer                ProgressObserver
+	continueOnResourceError bool
+}
+
+// SetProgressObserver attaches an optional per-resource progress observer.
+func (d *CourseDownloader) SetProgressObserver(obs ProgressObserver) {
+	d.observer = obs
+}
+
+// SetContinueOnResourceError configures whether non-fatal single-resource failures
+// should be recorded and skipped instead of aborting the whole course.
+func (d *CourseDownloader) SetContinueOnResourceError(enabled bool) {
+	d.continueOnResourceError = enabled
+}
+
+func (d *CourseDownloader) recordResource(articleID int, articleTitle, resource, status, errMsg string) {
+	if d.observer != nil {
+		d.observer.OnResource(articleID, articleTitle, resource, status, errMsg)
+	}
+}
+
+func isFatalDownloadError(err error) bool {
+	return errors.Is(err, context.Canceled) ||
+		errors.Is(err, geektime.ErrGeekTimeRateLimit) ||
+		errors.Is(err, geektime.ErrAuthFailed)
 }
 
 func NewCourseDownloader(ctx context.Context, cfg *config.AppConfig, geektimeClient *geektime.Client, sp *spinner.Spinner) *CourseDownloader {
@@ -78,20 +122,46 @@ func (d *CourseDownloader) DownloadAll(course geektime.Course, productType ui.Pr
 		fmt.Printf("正在下载专栏 《%s》 中的所有文章\n", course.Title)
 		total := len(course.Articles)
 		var downloaded int
+		var failedCount int
 		var epubArticles []epub.ArticleInput
+		epubCacheDir := filepath.Join(columnDir, epubCacheFolderName)
 		if needEPUB {
 			epubArticles = make([]epub.ArticleInput, 0, total)
 		}
 
 		for _, article := range course.Articles {
 			skipOther := d.skipDownloadTextArticle(article, columnDir, false, false)
+
+			// If all per-article outputs exist and EPUB HTML cache exists, skip API call completely.
+			if skipOther && needEPUB {
+				if cachedHTML, ok := readEPUBHTMLCache(epubCacheDir, article.AID); ok {
+					epubArticles = append(epubArticles, epub.ArticleInput{
+						ID:        article.AID,
+						ChapterID: article.ChapterID,
+						Title:     article.Title,
+						HTML:      cachedHTML,
+					})
+					increaseDownloadedTextArticleCount(total, &downloaded)
+					continue
+				}
+			}
+
 			if !skipOther || needEPUB {
 				logger.Infof("Begin download article, articleID: %d, articleTitle: %s", article.AID, article.Title)
-				articleContent, err := d.downloadTextArticle(course, article, columnDir, false, false, skipOther)
+				articleContent, resFails, err := d.downloadTextArticle(course, article, columnDir, false, false, skipOther)
 				if err != nil {
-					return err
+					if isFatalDownloadError(err) || !d.continueOnResourceError {
+						return err
+					}
+					d.recordResource(article.AID, article.Title, "article", "failed", err.Error())
+					failedCount++
+					increaseDownloadedTextArticleCount(total, &downloaded)
+					d.waitRandomTime()
+					continue
 				}
+				failedCount += resFails
 				if needEPUB {
+					_ = writeEPUBHTMLCache(epubCacheDir, article.AID, articleContent)
 					epubArticles = append(epubArticles, epub.ArticleInput{
 						ID:        article.AID,
 						ChapterID: article.ChapterID,
@@ -105,13 +175,31 @@ func (d *CourseDownloader) DownloadAll(course geektime.Course, productType ui.Pr
 		}
 
 		if needEPUB {
-			fmt.Printf("\n正在打包专栏 《%s》 为 EPUB 电子书...\n", course.Title)
-			if err := buildCourseEPUB(d.ctx, course, epubArticles, epubPath); err != nil {
-				return err
+			if len(epubArticles) == len(course.Articles) {
+				fmt.Printf("\n正在打包专栏 《%s》 为 EPUB 电子书...\n", course.Title)
+				if err := buildCourseEPUB(d.ctx, course, epubArticles, epubPath); err != nil {
+					d.recordResource(0, course.Title, "epub", "failed", err.Error())
+					if isFatalDownloadError(err) || !d.continueOnResourceError {
+						return err
+					}
+					failedCount++
+				} else {
+					d.recordResource(0, course.Title, "epub", "done", "")
+					_ = os.RemoveAll(epubCacheDir)
+					fmt.Printf("专栏 《%s》 EPUB 导出完成: %s\n", course.Title, epubPath)
+				}
+			} else {
+				errMsg := fmt.Sprintf("仅收集到 %d/%d 篇文章，暂缓打包 EPUB（已保留缓存以便续跑）", len(epubArticles), len(course.Articles))
+				d.recordResource(0, course.Title, "epub", "failed", errMsg)
+				failedCount++
 			}
-			fmt.Printf("专栏 《%s》 EPUB 导出完成: %s\n", course.Title, epubPath)
+		}
+
+		if failedCount > 0 {
+			return &PartialFailureError{FailedCount: failedCount}
 		}
 	} else {
+		var failedCount int
 		for _, article := range course.Articles {
 			skip := d.skipDownloadVideoArticle(article, columnDir, false)
 			// 训练营特殊处理，训练营只能从文章详情中获取当前文章是否是视频，训练营目前只支持下载视频类文章，
@@ -119,18 +207,34 @@ func (d *CourseDownloader) DownloadAll(course geektime.Course, productType ui.Pr
 			if productType.IsUniversity() {
 				universityArticleDetail, err := d.geektimeClient.UniversityClassArticleDetail(course.ID, article.AID)
 				if err != nil {
-					return err
+					d.recordResource(article.AID, article.Title, "video", "failed", err.Error())
+					if isFatalDownloadError(err) || !d.continueOnResourceError {
+						return err
+					}
+					failedCount++
+					continue
 				}
 				if universityArticleDetail.Data.VideoID == "" {
 					skip = true
 				}
 			}
-			if !skip {
-				if err := d.downloadVideoArticle(course, productType, article, columnDir); err != nil {
+			if skip {
+				d.recordResource(article.AID, article.Title, "video", "skipped", "")
+				continue
+			}
+			if err := d.downloadVideoArticle(course, productType, article, columnDir); err != nil {
+				d.recordResource(article.AID, article.Title, "video", "failed", err.Error())
+				if isFatalDownloadError(err) || !d.continueOnResourceError {
 					return err
 				}
-				d.waitRandomTime()
+				failedCount++
+			} else {
+				d.recordResource(article.AID, article.Title, "video", "done", "")
 			}
+			d.waitRandomTime()
+		}
+		if failedCount > 0 {
+			return &PartialFailureError{FailedCount: failedCount}
 		}
 	}
 
@@ -153,7 +257,7 @@ func (d *CourseDownloader) DownloadArticle(course geektime.Course, productType u
 		if skip {
 			return nil
 		}
-		_, err := d.downloadTextArticle(course, article, columnDir, overwrite, true, false)
+		_, _, err := d.downloadTextArticle(course, article, columnDir, overwrite, true, false)
 		return err
 	} else {
 		skip := d.skipDownloadVideoArticle(article, columnDir, overwrite)
@@ -171,7 +275,13 @@ func (d *CourseDownloader) DownloadSingleVideoProduct(title string, articleID in
 	if err != nil {
 		return err
 	}
-	return video.DownloadArticleVideo(d.ctx, d.geektimeClient, articleID, sourceType, columnDir, d.cfg.Quality, d.concurrency)
+	err = video.DownloadArticleVideo(d.ctx, d.geektimeClient, articleID, sourceType, columnDir, d.cfg.Quality, d.concurrency)
+	if err != nil {
+		d.recordResource(articleID, title, "video", "failed", err.Error())
+		return err
+	}
+	d.recordResource(articleID, title, "video", "done", "")
+	return nil
 }
 
 // DownloadArticleNote downloads underlines and notes of a single text article as markdown.
@@ -272,7 +382,7 @@ func (d *CourseDownloader) skipDownloadTextArticle(article geektime.Article, col
 }
 
 // downloadTextArticle downloads the content of a Geektime text article in various formats (PDF, Markdown, Audio, EPUB, and Video).
-// It returns the raw article HTML content so callers (such as DownloadAll) can assemble a full-course EPUB without duplicate API requests.
+// It returns the raw article HTML content and the number of non-fatal resource failures (when continueOnResourceError is enabled).
 func (d *CourseDownloader) downloadTextArticle(
 	course geektime.Course,
 	article geektime.Article,
@@ -280,7 +390,7 @@ func (d *CourseDownloader) downloadTextArticle(
 	overwrite bool,
 	singleArticleEPUB bool,
 	skipNonEPUB bool,
-) (string, error) {
+) (string, int, error) {
 	needDownloadPDF := !skipNonEPUB && (d.cfg.ColumnOutputType&outputPDF != 0)
 	needDownloadMD := !skipNonEPUB && (d.cfg.ColumnOutputType&outputMD != 0)
 	needDownloadAudio := !skipNonEPUB && (d.cfg.ColumnOutputType&outputAudio != 0)
@@ -288,7 +398,17 @@ func (d *CourseDownloader) downloadTextArticle(
 
 	articleInfo, err := d.geektimeClient.V1ArticleInfo(article.AID)
 	if err != nil {
-		return "", err
+		return "", 0, err
+	}
+
+	var failedCount int
+	handleResErr := func(resource string, err error) error {
+		d.recordResource(article.AID, article.Title, resource, "failed", err.Error())
+		if isFatalDownloadError(err) || !d.continueOnResourceError {
+			return err
+		}
+		failedCount++
+		return nil
 	}
 
 	if !skipNonEPUB && !d.cfg.SkipEmbedVideo {
@@ -296,7 +416,11 @@ func (d *CourseDownloader) downloadTextArticle(
 		hasVideo, videoURL := getVideoURLFromArticleContent(articleInfo.Data.ArticleContent)
 		if hasVideo && videoURL != "" {
 			if err := video.DownloadMP4(d.ctx, article.Title, columnDir, []string{videoURL}, overwrite); err != nil {
-				return "", err
+				if retErr := handleResErr("embed_video", err); retErr != nil {
+					return "", failedCount, retErr
+				}
+			} else {
+				d.recordResource(article.AID, article.Title, "embed_video", "done", "")
 			}
 		}
 
@@ -307,36 +431,61 @@ func (d *CourseDownloader) downloadTextArticle(
 				videoURLs[i] = v.VideoURL
 			}
 			if err := video.DownloadMP4(d.ctx, article.Title, columnDir, videoURLs, overwrite); err != nil {
-				return "", err
+				if retErr := handleResErr("embed_video", err); retErr != nil {
+					return "", failedCount, retErr
+				}
+			} else {
+				d.recordResource(article.AID, article.Title, "embed_video", "done", "")
 			}
 		}
 	}
 
 	if needDownloadPDF {
-		if err := pdf.PrintArticlePageToPDF(d.ctx,
+		pdfFileName := filepath.Join(columnDir, filenamify.Filenamify(article.Title)+pdf.PDFExtension)
+		if !overwrite && files.CheckFileExists(pdfFileName) {
+			d.recordResource(article.AID, article.Title, "pdf", "skipped", "")
+		} else if err := pdf.PrintArticlePageToPDF(d.ctx,
 			article,
 			columnDir,
 			d.geektimeClient.Cookies,
 			d.cfg,
 		); err != nil {
-			return "", err
+			if retErr := handleResErr("pdf", err); retErr != nil {
+				return "", failedCount, retErr
+			}
+		} else {
+			d.recordResource(article.AID, article.Title, "pdf", "done", "")
 		}
 	}
 
 	if needDownloadMD {
-		if err := markdown.Download(d.ctx,
+		mdFileName := filepath.Join(columnDir, filenamify.Filenamify(article.Title)+markdown.MDExtension)
+		if !overwrite && files.CheckFileExists(mdFileName) {
+			d.recordResource(article.AID, article.Title, "md", "skipped", "")
+		} else if err := markdown.Download(d.ctx,
 			articleInfo.Data.ArticleContent,
 			article.Title,
 			columnDir,
 			article.AID,
 		); err != nil {
-			return "", err
+			if retErr := handleResErr("md", err); retErr != nil {
+				return "", failedCount, retErr
+			}
+		} else {
+			d.recordResource(article.AID, article.Title, "md", "done", "")
 		}
 	}
 
 	if needDownloadAudio {
-		if err := audio.DownloadAudio(d.ctx, articleInfo.Data.AudioDownloadURL, columnDir, article.Title); err != nil {
-			return "", err
+		audioFileName := filepath.Join(columnDir, filenamify.Filenamify(article.Title)+audio.MP3Extension)
+		if !overwrite && files.CheckFileExists(audioFileName) {
+			d.recordResource(article.AID, article.Title, "audio", "skipped", "")
+		} else if err := audio.DownloadAudio(d.ctx, articleInfo.Data.AudioDownloadURL, columnDir, article.Title); err != nil {
+			if retErr := handleResErr("audio", err); retErr != nil {
+				return "", failedCount, retErr
+			}
+		} else {
+			d.recordResource(article.AID, article.Title, "audio", "done", "")
 		}
 	}
 
@@ -357,11 +506,30 @@ func (d *CourseDownloader) downloadTextArticle(
 			},
 		}
 		if err := epub.NewBuilder().Build(d.ctx, meta, nil, articles, epubFileName); err != nil {
-			return "", err
+			if retErr := handleResErr("epub", err); retErr != nil {
+				return "", failedCount, retErr
+			}
+		} else {
+			d.recordResource(article.AID, article.Title, "epub", "done", "")
 		}
 	}
 
-	return articleInfo.Data.ArticleContent, nil
+	return articleInfo.Data.ArticleContent, failedCount, nil
+}
+
+func readEPUBHTMLCache(cacheDir string, aid int) (string, bool) {
+	b, err := os.ReadFile(filepath.Join(cacheDir, strconv.Itoa(aid)+".html"))
+	if err != nil {
+		return "", false
+	}
+	return string(b), true
+}
+
+func writeEPUBHTMLCache(cacheDir string, aid int, htmlContent string) error {
+	if err := os.MkdirAll(cacheDir, os.ModePerm); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(cacheDir, strconv.Itoa(aid)+".html"), []byte(htmlContent), 0o644)
 }
 
 func buildCourseEPUB(ctx context.Context, course geektime.Course, articles []epub.ArticleInput, outputPath string) error {

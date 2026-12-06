@@ -79,7 +79,9 @@ Flags:
       --output int              专栏的输出内容(1pdf,2markdown,4audio,8epub)可自由组合 (default 1)
       --print-pdf-timeout int   Chrome生成PDF的超时时间, 单位为秒, 默认60秒 (default 60)
       --print-pdf-wait int      Chrome生成PDF前的等待页面加载时间, 单位为秒, 默认5秒 (default 5)
+      --progress-db string      批量下载进度 SQLite 数据库路径(默认位于下载目录下的 batch-progress.db)
   -q, --quality string          下载视频清晰度(ld标清,sd高清,hd超清) (default "sd")
+      --retry-failed            批量下载时仅重试进度库中未完成或失败的课程
       --skip-embed-video        是否跳过下载图文课程中的视频
 ```
 
@@ -190,7 +192,16 @@ geektime-downloader --gcid "$GEEKTIME_GCID" --gcess "$GEEKTIME_GCESS" \
   --batch courses.txt --output 15 --quality hd --interval 2 --course-interval 5
 ```
 
-批量下载会按顺序串行执行；遇到单课未购买/失败会跳过并继续下一门，遇到 **451 限流或 Cookie 失效会立刻中止**并输出未执行列表，方便后续直接续跑。
+批量下载会按顺序串行执行，并自动在下载目录生成 SQLite 进度库（`batch-progress.db`）和实时事件日志（`batch-progress.log`）：
+
+- **单资源容错**：某篇文章的单个资源（如 PDF 超时）失败会记录到进度库并继续其余格式与文章，不会卡死整批任务。
+- **致命错误立即熔断**：遇到 **451 限流或 Cookie 失效会立刻中止**并输出未执行列表与失败资源明细。
+- **断点快速续跑**：重新执行原命令（或追加 `--retry-failed`）即可自动跳过已完成课程（0 API 请求）和已下载资源；EPUB 打包前会临时缓存文章 HTML 到 `.epub-cache/`，中断续跑时无需重复拉取已缓存文章，打包完成后自动清理缓存。
+- **SQL 排查失败项示例**：
+  ```bash
+  sqlite3 ~/geektime-downloader/batch-progress.db \
+    "SELECT course_key, article_id, resource, article_title, error FROM resource_progress WHERE status='failed';"
+  ```
 
 ### 退出程序和继续下载
 

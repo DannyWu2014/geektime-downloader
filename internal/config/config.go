@@ -24,6 +24,8 @@ type AppConfig struct {
 	Interval               int
 	CourseInterval         int
 	BatchFile              string
+	ProgressDB             string
+	RetryFailed            bool
 	IsEnterprise           bool
 	SkipEmbedVideo         bool
 	LogLevel               string
