@@ -4,8 +4,57 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func TestFindAllImages_StripsMarkdownTitle(t *testing.T) {
+	md := strings.Join([]string{
+		`![图片](https://static001.geekbang.org/resource/image/aa/bb/cilium123.png?wh=1920x1080 "https://github.com/cilium/cilium")`,
+		`![图片](https://static001.geekbang.org/resource/image/aa/bb/trailing.jpg?wh=800x600 "https://example.com/")`,
+		`![图片](https://static001.geekbang.org/resource/image/aa/bb/paper.png?wh=1000x500 "https://arxiv.org/pdf/2105.05233.pdf ")`,
+		`![图片](https://static001.geekbang.org/resource/image/aa/bb/alexnet.jpeg?wh=900x400 "来源/ AlexNet由5层卷积层和3层全连接层组成")`,
+		`![图片](<https://static001.geekbang.org/resource/image/aa/bb/angle.webp?wh=500x500> "title")`,
+		// Duplicate URL should be deduplicated
+		`![图片](https://static001.geekbang.org/resource/image/aa/bb/cilium123.png?wh=1920x1080 "duplicate")`,
+	}, "\n")
+
+	got := findAllImages(md)
+	want := []string{
+		"https://static001.geekbang.org/resource/image/aa/bb/cilium123.png?wh=1920x1080",
+		"https://static001.geekbang.org/resource/image/aa/bb/trailing.jpg?wh=800x600",
+		"https://static001.geekbang.org/resource/image/aa/bb/paper.png?wh=1000x500",
+		"https://static001.geekbang.org/resource/image/aa/bb/alexnet.jpeg?wh=900x400",
+		"https://static001.geekbang.org/resource/image/aa/bb/angle.webp?wh=500x500",
+	}
+
+	if len(got) != len(want) {
+		t.Fatalf("findAllImages got %d URLs, want %d:\n got=%v\nwant=%v", len(got), len(want), got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("url[%d] = %q, want %q", i, got[i], want[i])
+		}
+		fn := safeImageFileName(got[i])
+		if strings.ContainsAny(fn, `"<>:|?*`) || strings.TrimSpace(fn) != fn || fn == "" {
+			t.Errorf("unsafe filename %q generated from %q", fn, got[i])
+		}
+	}
+}
+
+func TestExtractImageURLs_FromHTMLWithTitleAttr(t *testing.T) {
+	rawHTML := `<p><img src="https://static001.geekbang.org/resource/image/11/22/gateway.png?wh=1200x600" alt="图" title="https://gateway-api.sigs.k8s.io/images/gateway-api-logo.png"></p>`
+	urls, err := ExtractImageURLs(rawHTML)
+	if err != nil {
+		t.Fatalf("ExtractImageURLs failed: %v", err)
+	}
+	if len(urls) != 1 || urls[0] != "https://static001.geekbang.org/resource/image/11/22/gateway.png?wh=1200x600" {
+		t.Fatalf("unexpected extracted URLs: %v", urls)
+	}
+	if fn := safeImageFileName(urls[0]); fn != "gateway.png" {
+		t.Fatalf("safeImageFileName = %q, want gateway.png", fn)
+	}
+}
 
 func TestDownLoad_SpecialHtml(t *testing.T) {
 	ctx := context.Background()

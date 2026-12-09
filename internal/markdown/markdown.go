@@ -2,6 +2,8 @@ package markdown
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"errors"
 	"net/url"
 	"os"
@@ -109,17 +111,67 @@ func ExtractImageURLs(html string) ([]string, error) {
 }
 
 func findAllImages(md string) (images []string) {
+	seen := make(map[string]struct{})
 	for _, matches := range imgRegexp.FindAllStringSubmatch(md, -1) {
 		if len(matches) == 3 {
-			s := matches[2]
+			s := extractImageURL(matches[2])
+			if s == "" {
+				continue
+			}
 			isImg, err := isImageURL(s)
 			if err == nil && isImg {
-				images = append(images, s)
+				if _, ok := seen[s]; !ok {
+					seen[s] = struct{}{}
+					images = append(images, s)
+				}
 			}
 			// sometime exists broken image url, just ignore
 		}
 	}
 	return
+}
+
+// extractImageURL extracts the image destination URL from the inside of Markdown
+// image parentheses `!(alt)(target)`, stripping optional CommonMark titles
+// (e.g. `https://.../a.png?wh=1x1 "title"`) and angle-bracket wrappers `<url>`.
+func extractImageURL(rawTarget string) string {
+	s := strings.TrimSpace(rawTarget)
+	if s == "" {
+		return ""
+	}
+	if strings.HasPrefix(s, "<") {
+		if end := strings.IndexByte(s, '>'); end > 1 {
+			s = strings.TrimSpace(s[1:end])
+		}
+	} else {
+		// Split at the first whitespace separating URL from optional title.
+		if idx := strings.IndexAny(s, " \t\r\n"); idx > 0 {
+			s = s[:idx]
+		}
+	}
+	// Strip stray wrapping quotes if present in malformed HTML/Markdown.
+	s = strings.Trim(s, `"'`)
+	return strings.TrimSpace(s)
+}
+
+// safeImageFileName derives a cross-platform safe local filename from an image URL.
+func safeImageFileName(imageURL string) string {
+	var base string
+	if parsed, err := url.Parse(imageURL); err == nil {
+		base = path.Base(parsed.Path)
+	}
+	base = strings.TrimSpace(strings.Trim(base, `"'`))
+	if base == "" || base == "." || base == "/" {
+		base = ""
+	} else {
+		base = strings.TrimSpace(filenamify.Filenamify(base))
+		base = strings.TrimRight(base, ". ")
+	}
+	if base == "" {
+		sum := sha1.Sum([]byte(imageURL))
+		base = "img_" + hex.EncodeToString(sum[:8])
+	}
+	return base
 }
 
 func getDefaultConverter() *converter.Converter {
@@ -204,11 +256,7 @@ func writeImageFile(ctx context.Context,
 	ms *markdownString,
 ) (err error) {
 	for _, imageURL := range imageURLs {
-		segments := strings.Split(imageURL, "/")
-		f := segments[len(segments)-1]
-		if i := strings.Index(f, "?"); i > 0 {
-			f = f[:i]
-		}
+		f := safeImageFileName(imageURL)
 		imageLocalFullPath := filepath.Join(imagesFolder, f)
 
 		headers := make(map[string]string, 2)
